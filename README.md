@@ -40,7 +40,7 @@ The notebooks use the following modules in the repository root:
 | [models.py](models.py) | Dynamics, physical parameters, neural networks, and discretization |
 | [data.py](data.py) | Data loading, preprocessing, and observation windows |
 | [estimation.py](estimation.py) | MHE configuration and solver, EKF/RTS state estimation, and initial trajectories |
-| [identification.py](identification.py) | PEM-MHE framework (Section 3.1) and comparison methods |
+| [identification.py](identification.py) | PEM-MHE framework and comparison methods |
 | [gradients.py](gradients.py) | KKT blocks, block adjoint solve, and hypergradients (Section 3.2) |
 | [utils.py](utils.py) | Runtime setup, parameter saving/loading, model display, and timing |
 | [mhe_queue.py](mhe_queue.py), [mhe_queue.c](mhe_queue.c) | Optional dynamic OpenMP scheduling across MHE windows |
