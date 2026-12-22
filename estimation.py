@@ -41,20 +41,30 @@ class ObserverMHEAcados:
     def __init__(self, config):
         from acados_template import AcadosOcpBatchSolver
 
+        if type(config.num_threads) is not int or config.num_threads < 1:
+            raise ValueError("MHE_THREADS must be a positive integer")
         self.config = config
+        self._maps = {}
         self.nx, self.nu, self.nw = config.nx, config.nu, config.nw
         self.ny, self.N = config.C.shape[0], config.horizon
-        self.T, self.mhe_batch_size = config.sample_time, config.batch_size
+        self.T = config.sample_time
+        self.mhe_batch_size = config.num_threads if config.num_threads > 1 else config.batch_size
         self.C, self.Qinv, self.Rinv = config.C, config.Qinv, config.Rinv
         self.sbar, self.Sigmainv = config.sbar, config.Sigmainv
         self.accepted_nonzero_statuses = {2: 0, 3: 0}
         self.name = "mhe_" + datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         config.build_dir.mkdir(parents=True, exist_ok=True)
         ocp = self.ocp()
+        self.queue = None
+        if config.num_threads > 1:
+            from mhe_queue import WindowQueue, configure_queue
+            configure_queue(ocp, self)
         self.batch_solver = AcadosOcpBatchSolver(
-            ocp, config.batch_size, num_threads_in_batch_solve=config.num_threads,
+            ocp, self.mhe_batch_size, num_threads_in_batch_solve=config.num_threads,
             json_file=str(config.build_dir / (self.name + ".json")), verbose=False)
         self.solver = self.batch_solver.ocp_solvers[0]
+        if config.num_threads > 1:
+            self.queue = WindowQueue(self)
 
     def ocp(self):
         from acados_template import AcadosModel, AcadosOcp
@@ -108,34 +118,77 @@ class ObserverMHEAcados:
         options.with_batch_functionality = True
         return ocp
 
-    def update_params(self, sbar, Sigmainv):
+    def update_params(self, sbar, Sigmainv, theta=None):
         self.sbar, self.Sigmainv = np.asarray(sbar), np.asarray(Sigmainv)
-        values = np.concatenate((self.sbar, self.Sigmainv, self.config.theta_values()))
-        self.batch_solver.set_p_global_and_precompute_dependencies(
-            np.broadcast_to(values, (self.mhe_batch_size, values.size)).copy())
+        if theta is None:
+            theta = self.config.theta_values()
+        values = np.concatenate((self.sbar, self.Sigmainv, theta)).astype(float, copy=False)
+        if hasattr(self.batch_solver, "set_p_global_and_precompute_dependencies"):
+            self.batch_solver.set_p_global_and_precompute_dependencies(
+                np.broadcast_to(values, (self.mhe_batch_size, values.size)).copy())
+        else:
+            for solver in self.batch_solver.ocp_solvers:
+                solver.set_p_global_and_precompute_dependencies(values)
 
-    def estimate_batch_once(self, us, ys, warmstart_xs, reset=True):
+    def _batch_status(self, count):
+        if hasattr(self.batch_solver, "status"):
+            return self.batch_solver.status[:count].copy()
+        return np.array([solver.status for solver in self.batch_solver.ocp_solvers[:count]])
+
+    def warmstart_controls(self, us, states):
+        """Prepare seeds in bounded CasADi blocks, independently of solver scheduling."""
+        size = self.config.batch_size
+        theta = self.config.theta_values()
+        blocks = [self._control_block(us[i:i+size], states[i:i+size], theta)
+                  for i in range(0, len(us), size)]
+        return np.concatenate(blocks, axis=0)
+
+    def _control_block(self, us, states, theta):
+        count = len(us) * self.N
+        # Map states and inputs while sharing theta across the block.
+        if count not in self._maps:
+            self._maps[count] = self.rhs.map(count, [False, False, True], [False], {})
+        x = states[:, :-1].reshape(count, self.nx).T
+        u = us.reshape(count, self.nu).T
+        rhs = np.asarray(self._maps[count](x, u, theta)).T
+        residual = np.diff(states, axis=1) / self.T - rhs.reshape(len(us), self.N, self.nx)
+        return np.concatenate((us, residual @ np.linalg.pinv(self.config.E).T), axis=2)
+
+    def _solve_batch(self, us, ys, warmstart_xs, *, reset, attempts):
         us, ys = np.asarray(us), np.asarray(ys)
         count = len(us)
-        theta = self.config.theta_values()
+        warmstart_xs = np.asarray(warmstart_xs, dtype=float)
+        if self.queue is not None:
+            return self.queue(self, us, ys, warmstart_xs, attempts)
+        controls = self.warmstart_controls(us, warmstart_xs)
         if reset:
-            self.batch_solver.reset(count)
+            if hasattr(self.batch_solver, "reset"):
+                self.batch_solver.reset(count)
+            else:
+                for solver in self.batch_solver.ocp_solvers[:count]:
+                    solver.reset()
         for k in range(self.N):
-            self.batch_solver.constraints_set(k, "lbu", us[:, k])
-            self.batch_solver.constraints_set(k, "ubu", us[:, k])
+            if hasattr(self.batch_solver, "constraints_set"):
+                self.batch_solver.constraints_set(k, "lbu", us[:, k])
+                self.batch_solver.constraints_set(k, "ubu", us[:, k])
+            else:  # Older acados exposes constraints only on individual solvers.
+                for solver, u in zip(self.batch_solver.ocp_solvers, us[:, k]):
+                    solver.constraints_set(k, "lbu", u)
+                    solver.constraints_set(k, "ubu", u)
         for i, solver in enumerate(self.batch_solver.ocp_solvers[:count]):
             for k in range(1, self.N):
                 solver.set(k, "yref", np.r_[ys[i, k-1], np.zeros(self.nw)])
             for k in range(self.N+1):
                 solver.set(k, "x", warmstart_xs[i, k])
             for k in range(self.N):
-                residual = (warmstart_xs[i, k+1] - warmstart_xs[i, k]) / self.T
-                residual -= np.asarray(self.rhs(warmstart_xs[i, k], us[i, k], theta)).ravel()
-                w = np.linalg.pinv(self.config.E) @ residual
-                solver.set(k, "u", np.r_[us[i, k], w])
-        self.batch_solver.solve(count)
+                solver.set(k, "u", controls[i, k])
+        for _ in range(attempts):
+            self.batch_solver.solve(count)
+            status = self._batch_status(count)
+            if np.all(status == 0):
+                break
         costs = np.array([s.get_cost() for s in self.batch_solver.ocp_solvers[:count]])
-        return self._result(count), costs, self.batch_solver.status[:count].copy()
+        return self._result(count), costs, status
 
     def _result(self, count):
         xs = self.batch_solver.get_flat("x", count).reshape(count, self.N+1, self.nx)
@@ -152,18 +205,21 @@ class ObserverMHEAcados:
             else:
                 warmstart_xs = np.broadcast_to(self.sbar, (len(us), self.N+1, self.nx)).copy()
                 warmstart_xs[:, 1:self.N] += (ys[:, :-1] - self.sbar @ self.C.T) @ np.linalg.pinv(self.C).T
-        result, _, status = self.estimate_batch_once(us, ys, warmstart_xs, reset=False)
-        for _ in range(2):
-            if np.all(status == 0):
-                break
-            self.batch_solver.solve(len(us))
-            result, status = self._result(len(us)), self.batch_solver.status[:len(us)]
+        result, _, status = self._solve_batch(us, ys, warmstart_xs, reset=False, attempts=3)
         if np.any(status) and supplied_warmstart:
-            if len(us) == 1:
+            if self.queue is not None:
+                failed = np.flatnonzero(status)
+                retry = self.estimate_batch(us[failed], ys[failed], train_flag=True)
+                for values, recovered in zip(result, retry):
+                    values[failed] = recovered
+                if not all(np.isfinite(v).all() for v in result):
+                    raise RuntimeError("Non-finite MHE solution")
+            elif len(us) == 1:
                 return self.estimate_batch(us, ys, train_flag)
-            results = [self.estimate_batch(us[i:i+1], ys[i:i+1], True, warmstart_xs[i:i+1])
-                       for i in range(len(us))]
-            result = tuple(np.concatenate(values) for values in zip(*results))
+            else:
+                results = [self.estimate_batch(us[i:i+1], ys[i:i+1], True, warmstart_xs[i:i+1])
+                           for i in range(len(us))]
+                result = tuple(np.concatenate(values) for values in zip(*results))
             return result if train_flag else result[0]
         # Accept finite SQP iterates with status 2 or 3 after retries.
         if not np.isin(status, [0, 2, 3]).all() or not all(np.isfinite(v).all() for v in result):
@@ -331,23 +387,13 @@ def compute_mhe_estimations_multistart(observer, loader, warmstart_candidates, m
     us, ys = (np.asarray(dataset.u), np.asarray(dataset.y))
     warmstart_candidates = np.asarray(warmstart_candidates, dtype=float)
     results, selection_counts, fallback_count = ([], np.zeros(3, dtype=int), 0)
-    for first in range(0, len(us), observer.mhe_batch_size):
-        last = min(first + observer.mhe_batch_size, len(us))
+    size = len(us) if observer.queue is not None else observer.mhe_batch_size
+    for first in range(0, len(us), size):
+        last = min(first + size, len(us))
         candidate_results, candidate_costs, candidate_statuses = ([], [], [])
         for candidate in warmstart_candidates:
-            result, costs, statuses = observer.estimate_batch_once(
-                us[first:last],
-                ys[first:last],
-                candidate[first:last]
-            )
-            for _ in range(max_attempts - 1):
-                if np.all(statuses == 0):
-                    break
-                count = last - first
-                observer.batch_solver.solve(count)
-                result = observer._result(count)
-                costs = np.array([s.get_cost() for s in observer.batch_solver.ocp_solvers[:count]])
-                statuses = observer.batch_solver.status[:count].copy()
+            result, costs, statuses = observer._solve_batch(
+                us[first:last], ys[first:last], candidate[first:last], reset=True, attempts=max_attempts)
             candidate_results.append(result)
             candidate_costs.append(costs)
             candidate_statuses.append(statuses)
@@ -403,7 +449,7 @@ def grid_warmstart(config, hidden_limit=2.5):
     return seed
 
 
-def make_mhe_config(system, model, initialization, batch_size=32):
+def make_mhe_config(system, model, initialization, batch_size=32, *, num_threads=1):
     """Bind the vehicle equations; the MHE solver itself has no vehicle assumptions."""
     symbolic = system.get("casadi_model", CarModelCasadi)(
         E=system["E"], T=system["T"], m=system["m"], l1=system["l1"], l2=system["l2"],
@@ -425,7 +471,7 @@ def make_mhe_config(system, model, initialization, batch_size=32):
         sbar=model.sbar.detach().numpy(), Sigmainv=model.Sigmainv.detach().numpy(),
         f=symbolic.f_continuous, theta=ca.vertcat(physics, neural), theta_values=theta_values,
         integration=system["integration"], rk4_steps=system["rk4_steps"],
-        batch_size=batch_size, build_dir=ROOT / "build")
+        batch_size=batch_size, num_threads=num_threads, build_dir=ROOT / "build")
     config.warmstart = grid_warmstart(
         config,
         system["hidden_limit"]

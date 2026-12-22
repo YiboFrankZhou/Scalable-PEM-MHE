@@ -1,7 +1,7 @@
 {
-  "original_directory": "assets/result/Ex1_blackbox_gradient_computation_acceleration",
+  "original_directory": "assets/result/Ex1_blackbox_lapack_adjoint_N240",
   "sha256": {
-    "point_results.npz": "2689bb0c56c4bb8095ca3e4212f6a2465e63b5c777973027b9254ea8623d759d",
-    "metadata.json": "8861bfa56bc98be7a7984de0176ba93d68e14a56f0c87e55da6d459006304c97"
+    "point_results.npz": "e4bc69e592c133fe90f651a2b46bdcada9009d04f7593aa9f05f30cfe0441599",
+    "metadata.json": "06e71e5aac3d5c2c3a0a47a401eb59ebab36e73aa340d2abef069f0aa6cd3668"
   }
 }

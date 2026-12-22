@@ -1,0 +1,33 @@
+{
+  "selection_metric": "train",
+  "scheduler_metric": "train",
+  "target_train_pem": 8e-07,
+  "validation_interval": 5,
+  "train_flag": "physics",
+  "seed": 0,
+  "pretrained": false,
+  "checkpoint_path": null,
+  "initial_learning_rates": {
+    "physics": 0.0008,
+    "sbar": 2e-05,
+    "Sigmainv": 0.0002
+  },
+  "min_lr_by_group": {
+    "physics": 5e-05,
+    "NN": 2.5e-07,
+    "sbar": 1.25e-06,
+    "Sigmainv": 1.25e-05
+  },
+  "lr_policy": {
+    "mode": "min",
+    "factor": 0.5,
+    "patience": 100,
+    "threshold": 0.005,
+    "threshold_mode": "rel",
+    "cooldown": 25
+  },
+  "stop_plateau_patience_iterations": 400,
+  "early_stop_relative_min_delta": 0.005,
+  "train_windows": 975,
+  "val_windows": 243
+}

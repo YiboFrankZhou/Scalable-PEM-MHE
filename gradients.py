@@ -1,5 +1,9 @@
 """Temporal KKT blocks, block adjoints, and explicit/adjoint–VJP hypergradients."""
+import time
+from functools import lru_cache
+
 import numpy as np
+from scipy.linalg.lapack import get_lapack_funcs
 import torch
 
 from estimation import calculate_MHE_constraint, calculate_MHE_loss
@@ -129,18 +133,113 @@ def jacobian_chunk_size(n_inner, n_parameters):
     return max(1, min(n_inner, max_bytes // max(bytes_per_row, 1)))
 
 
-def gradient_adjoint_vjp(params, model, xhats, whats, mus, us, ys):
+def _vehicle_kkt_coefficients(params, model, xs, whats, us, ys):
+    E = params["E_torch"]
+
+    def f_single(x, w, u):
+        return model.discrete(
+            x[None], u[None], w[None], E,
+            T=params["T"], rk4_steps=params.get("rk4_steps", model.rk4_steps),
+        )[0]
+
+    dfdxs, dfdws = torch.func.vmap(torch.func.jacrev(f_single, argnums=(0, 1)))(xs[:-1], whats, us)
+    C = params["C_torch"]
+    arrival = 2 * torch.diag(model.Sigmainv)
+    measurement = 2 * C.T @ params["mhe_Rinv_torch"] @ C
+    process = 2 * params["mhe_Qinv_torch"]
+    terminal_rhs = C.T @ (C @ xs.detach()[-1] - ys[-1])
+    return -dfdxs, -dfdws, arrival, measurement, process, terminal_rhs
+
+
+dense_lu, banded_lu = get_lapack_funcs(("gesv", "gbsv"), dtype=np.float32)
+
+
+@lru_cache(maxsize=None)
+def kkt_indices(horizon, nx, nw):
+    stage_size = 2 * nx + nw
+    stage_start = stage_size * np.arange(horizon)[:, None]
+    x = stage_start + np.arange(nx)
+    w = stage_start + nx + np.arange(nw)
+    mu = x + nx + nw
+    return x, w, mu, x + stage_size
+
+
+def build_lapack_kkt(params, model, xhats, whats, us, ys, *, banded):
+    coefficients = _vehicle_kkt_coefficients(params, model, xhats, whats, us, ys)
+    jac_x, jac_w, arrival, measurement, process, terminal_rhs = (
+        coefficient.detach().numpy() for coefficient in coefficients
+    )
+    horizon, nx, nw = params["mhe_window"], params["nx"], params["nw"]
+    stage_size = 2 * nx + nw
+    half_bandwidth = stage_size - 1
+    dimension = horizon * stage_size + nx
+    x, w, mu, next_x = kkt_indices(horizon, nx, nw)
+    identity = np.eye(nx, dtype=jac_x.dtype)
+
+    if banded:
+        # In LAPACK GB storage, the main diagonal is at row kl + ku.
+        K = np.zeros((3 * half_bandwidth + 1, dimension), dtype=jac_x.dtype, order="F")
+
+        def put(rows, cols, values):
+            band_rows = 2 * half_bandwidth + rows[:, :, None] - cols[:, None, :]
+            K[band_rows, cols[:, None, :]] = values
+    else:
+        K = np.zeros((dimension, dimension), dtype=jac_x.dtype, order="F")
+
+        def put(rows, cols, values):
+            K[rows[:, :, None], cols[:, None, :]] = values
+
+    put(x[:1], x[:1], arrival)
+    put(x[1:], x[1:], measurement)
+    put(w, w, process)
+    put(mu, x, jac_x)
+    put(x, mu, jac_x.swapaxes(-2, -1))
+    put(mu, w, jac_w)
+    put(w, mu, jac_w.swapaxes(-2, -1))
+    put(mu, next_x, identity)
+    put(next_x, mu, identity)
+    rhs = np.zeros((dimension, 1), dtype=jac_x.dtype, order="F")
+    rhs[-nx:, 0] = terminal_rhs
+    return K, rhs
+
+
+def solve_lapack_adjoint(params, K, rhs, *, banded, solve_times=None):
+    if banded:
+        half_bandwidth = 2 * params["nx"] + params["nw"] - 1
+        solve = banded_lu
+        args = (half_bandwidth, half_bandwidth, K, rhs)
+        overwrite = {"overwrite_ab": True, "overwrite_b": True}
+    else:
+        solve = dense_lu
+        args = (K, rhs)
+        overwrite = {"overwrite_a": True, "overwrite_b": True}
+
+    solve_start = time.perf_counter_ns()
+    _, _, adjoint, info = solve(*args, **overwrite)
+    if solve_times is not None:
+        solve_times.append((time.perf_counter_ns() - solve_start) / 1e6)
+    if info:
+        raise RuntimeError(f"LAPACK adjoint failed (banded={banded}, info={info}).")
+    return torch.from_numpy(adjoint[:, 0])
+
+
+def gradient_adjoint_vjp(params, model, xhats, whats, mus, us, ys, *, banded=True, solve_times=None):
     model.zero_grad(set_to_none=True)
-    X_blocks, Y_blocks, Z_blocks, b_blocks = build_KKT_blocks(params, model, xhats, whats, us, ys)
-    lambda_adjoint = solve_block_tridiagonal(X_blocks, Y_blocks, Z_blocks, b_blocks).detach()
-    stationarity = lagrangian_stationarity_vector(params, model, xhats, whats, mus, us, ys)
+    K, rhs = build_lapack_kkt(params, model, xhats, whats, us, ys, banded=banded)
+    lambda_adjoint = solve_lapack_adjoint(params, K, rhs, banded=banded, solve_times=solve_times)
+
+    stationarity = lagrangian_stationarity_vector(
+        params, model, xhats, whats, mus, us, ys
+    )
     surrogate = -torch.dot(stationarity, lambda_adjoint)
+
     parameters = active_parameters(model)
     grads = torch.autograd.grad(surrogate, parameters, allow_unused=True)
     gradient = flatten_parameter_grads(parameters, grads)
-    residual = params['C_torch'] @ xhats[-1] - ys[-1]
+
+    residual = params["C_torch"] @ xhats[-1] - ys[-1]
     cost = 0.5 * torch.dot(residual, residual)
-    return (cost.detach(), gradient)
+    return cost.detach(), gradient
 
 
 def gradient_explicit(params, model, xhats, whats, mus, us, ys):

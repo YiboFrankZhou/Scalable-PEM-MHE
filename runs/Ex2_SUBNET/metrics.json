@@ -1,8 +1,7 @@
 {
-  "train_pem": 0.02853707484709911,
-  "val_pem": 0.1658165700151106,
-  "selected_step": 292,
-  "metrics_source": "checkpoint",
-  "recorded_log_span_seconds": 108.0551688671112,
-  "paper_training_time_seconds": 120
+  "train_pem": 0.009441231947678786,
+  "val_pem": 0.17293170253926343,
+  "selected_phase": "normalized",
+  "selected_step": 1232,
+  "elapsed_seconds": 53.14038770797197
 }

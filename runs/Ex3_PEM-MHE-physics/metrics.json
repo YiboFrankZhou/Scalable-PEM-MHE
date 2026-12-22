@@ -1,8 +1,9 @@
 {
-  "train_pem": 0.0004238535475451499,
-  "val_pem": 0.00041022812365554273,
+  "train_pem": 0.0004238539841026068,
+  "val_pem": 0.0004102281527593732,
   "selected_step": 875,
-  "metrics_source": "TensorBoard, train and validation at the same selected step",
-  "recorded_log_span_seconds": 10178.261285066605,
-  "paper_training_time_seconds": 10200
+  "elapsed_seconds": 10116.719423148606,
+  "mhe_seconds": 9499.361657382688,
+  "logged_iterations": 875,
+  "source_run": "Ex4_IAC_Physics_from_nominal_RK4_20261215-163135"
 }

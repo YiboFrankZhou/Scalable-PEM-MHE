@@ -1,0 +1,11 @@
+{
+  "train_pem": 0.00029939235537312925,
+  "val_pem": 0.00028767483308911324,
+  "selected_step": 675,
+  "elapsed_seconds": 3951.4129255870357,
+  "mhe_seconds": 3291.787968259072,
+  "mhe_threads": 14,
+  "logged_iterations": 680,
+  "stop_reason": "iteration_limit",
+  "source_run": "Ex4_IAC_Hybrid_from_nominal_RK4_20261218-091438"
+}

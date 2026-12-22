@@ -31,9 +31,9 @@ The following notebooks reproduce the paper's three numerical experiments:
 |---|---|
 | **4.2 Computational analysis** | [Ex1_gradient_computation_acceleration.ipynb](Ex1_gradient_computation_acceleration.ipynb)<br>[Ex1_plot.ipynb](Ex1_plot.ipynb) |
 | **4.3 Simulation: Parameter Recovery and Prediction** | [Ex2_SUBNET.ipynb](Ex2_SUBNET.ipynb)<br>[Ex2_Joint-MHE.ipynb](Ex2_Joint-MHE.ipynb)<br>[Ex2_EKF-PEM.ipynb](Ex2_EKF-PEM.ipynb)<br>[Ex2_EKF-PEM-adaptive.ipynb](Ex2_EKF-PEM-adaptive.ipynb)<br>[Ex2_PEM-MHE.ipynb](Ex2_PEM-MHE.ipynb) |
-| **4.4 Real-World Data Validation** | [Ex3_SUBNET.ipynb](Ex3_SUBNET.ipynb)<br>[Ex3_Joint-MHE.ipynb](Ex3_Joint-MHE.ipynb)<br>[Ex3_EKF-PEM.ipynb](Ex3_EKF-PEM.ipynb)<br>[Ex3_EKF-PEM-adaptive.ipynb](Ex3_EKF-PEM-adaptive.ipynb)<br>[Ex3_PEM-MHE-physics.ipynb](Ex3_PEM-MHE-physics.ipynb)<br>[Ex3_PEM-MHE-graybox.ipynb](Ex3_PEM-MHE-graybox.ipynb) |
+| **4.4 Real-World Data Validation** | [Ex3_SUBNET.ipynb](Ex3_SUBNET.ipynb)<br>[Ex3_Joint-MHE.ipynb](Ex3_Joint-MHE.ipynb)<br>[Ex3_EKF-PEM.ipynb](Ex3_EKF-PEM.ipynb)<br>[Ex3_EKF-PEM-adaptive.ipynb](Ex3_EKF-PEM-adaptive.ipynb)<br>[Ex3_PEM-MHE-physics.ipynb](Ex3_PEM-MHE-physics.ipynb)<br>[Ex3_PEM-MHE-graybox.ipynb](Ex3_PEM-MHE-graybox.ipynb)<br>[Ex3_PEM-MHE-graybox-parallel.ipynb](Ex3_PEM-MHE-graybox-parallel.ipynb) |
 
-The notebooks call six Python modules in the repository root:
+The notebooks use the following modules in the repository root:
 
 | File | Purpose |
 |---|---|
@@ -43,6 +43,7 @@ The notebooks call six Python modules in the repository root:
 | [identification.py](identification.py) | PEM-MHE framework (Section 3.1) and comparison methods |
 | [gradients.py](gradients.py) | KKT blocks, block adjoint solve, and hypergradients (Section 3.2) |
 | [utils.py](utils.py) | Runtime setup, parameter saving/loading, model display, and timing |
+| [mhe_queue.py](mhe_queue.py), [mhe_queue.c](mhe_queue.c) | Optional dynamic OpenMP scheduling across MHE windows |
 
 The repository includes the prepared data in `datasets/`, pretrained parameters and training records in `runs/`, and third-party implementations in `repos/` (see [dependencies and licenses](repos/README.md)).
 
@@ -62,8 +63,9 @@ Open the corresponding notebook, set the flags in its configuration cell as desc
 ### Ex2/Ex3
 
 - **View training curves.** Run `tensorboard --logdir runs` from the repository root to inspect the saved training histories.
-- **Print results using pretrained parameters.** In any Ex2/Ex3 notebook, keep `LOAD_PRETRAINED = True` (the default) to load the saved parameters and print the model and computed training/validation PEM costs. *(Note that MHE state estimates depend on the acados solver’s warm start, so results may differ slightly from those reported in the paper.)*
+- **Print results using pretrained parameters.** In any Ex2/Ex3 notebook, keep `LOAD_PRETRAINED = True` (the default) to load the saved parameters and print the results reported in the paper. *(Note that MHE state estimates depend on the acados solver’s warm start, so the recomputed results may differ slightly from those reported in the paper.)*
 - **Train a model from scratch.** In the corresponding Ex2/Ex3 notebook, set `LOAD_PRETRAINED = False` and run all cells. New training outputs are saved to `runs/new/<experiment>_<timestamp>/`.
+- **MHE parallelization:** Set `MHE_THREADS` to the desired number of threads for parallel MHE solves. *(This requires an acados installation with OpenMP support enabled.)*
 
 ## Applying the framework to other systems
 

@@ -1,4 +1,6 @@
 """Runtime setup, checkpoint/result I/O, and timing."""
+from contextlib import contextmanager
+from tempfile import TemporaryDirectory
 import ctypes
 import gc
 import json
@@ -18,10 +20,47 @@ def configure_runtime():
     os.environ.setdefault("MPLCONFIGDIR", str(root / "build" / "matplotlib"))
     if sys.platform == "darwin" and "ACADOS_SOURCE_DIR" in os.environ:
         lib_dir = Path(os.environ["ACADOS_SOURCE_DIR"]) / "lib"
-        for name in ("libblasfeo.0.dylib", "libhpipm.dylib", "libqpOASES_e.dylib", "libacados.dylib"):
+        for name in ("libblasfeo.dylib", "libblasfeo.0.dylib", "libhpipm.dylib", "libqpOASES_e.dylib", "libacados.dylib"):
             path = lib_dir / name
             if path.exists():
                 ctypes.CDLL(str(path), mode=ctypes.RTLD_GLOBAL)
+
+
+@contextmanager
+def acados_compiler():
+    # Apple Clang uses a frontend flag for OpenMP. Link against the runtime
+    # shipped with the PyTorch installation used to run the benchmark.
+    if sys.platform != "darwin" or os.environ.get("CC"):
+        yield
+        return
+
+    import torch
+    torch_dir = Path(torch.__file__).resolve().parent
+    include_dir, lib_dir = torch_dir / "include", torch_dir / "lib"
+    if not (include_dir / "omp.h").is_file() or not (lib_dir / "libomp.dylib").is_file():
+        raise RuntimeError("Set CC to an OpenMP-capable compiler to build the acados batch solver.")
+
+    with TemporaryDirectory(prefix="ex1-clang-") as tmp:
+        wrapper = Path(tmp) / "clang-openmp"
+        wrapper.write_text(f"""#!{sys.executable}
+import os
+import sys
+
+args = sys.argv[1:]
+if "-fopenmp" in args:
+    args.remove("-fopenmp")
+    if "-c" in args:
+        args[:0] = ["-Xpreprocessor", "-fopenmp", "-I", {str(include_dir)!r}]
+    else:
+        args.extend([{f"-L{lib_dir}"!r}, {f"-Wl,-rpath,{lib_dir}"!r}, "-lomp"])
+os.execv("/usr/bin/clang", ["clang", *args])
+""")
+        wrapper.chmod(0o700)
+        os.environ["CC"] = str(wrapper)
+        try:
+            yield
+        finally:
+            os.environ.pop("CC", None)
 
 
 def load_initialization(run_name):
@@ -31,21 +70,21 @@ def load_initialization(run_name):
         return {key: saved[key].copy() for key in saved.files}
 
 
-def save_metrics(path, train_pem, val_pem, step):
-    result = {"train_pem": float(train_pem), "val_pem": float(val_pem), "selected_step": int(step)}
+def save_metrics(path, train_pem, val_pem, step, **extra):
+    result = {"train_pem": float(train_pem), "val_pem": float(val_pem), "selected_step": int(step), **extra}
     (Path(path) / "metrics.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
 
 
 def show_model(directory, model, parameters=None):
     """Display the loaded model and its parameters."""
-    import pandas as pd
     directory = Path(directory)
     print("Checkpoint:", (directory / "model_params_opt.pth").relative_to(ROOT))
     print(model)
     print("Model parameters:", sum(p.numel() for p in model.parameters()))
     if parameters is not None:
-        print(pd.Series(parameters, name="Physical parameters").to_string(float_format=lambda v: f"{v:.8g}"))
+        for name, value in parameters.items():
+            print(f"{name}: {value:.8g}")
 
 
 def show_metrics(train_pem, val_pem, mhe_warmstart=False):
@@ -94,3 +133,16 @@ def timed_gradient_call(callable_):
         if was_gc_enabled:
             gc.enable()
     return (elapsed_ms, result)
+
+
+def ex1_timings(directory):
+    """Median hypergradient times in ms, grouped by NN parameter count."""
+    import numpy as np
+
+    with np.load(directory / "point_results.npz") as data:
+        counts = data["nn_params"]
+        sizes = np.unique(counts)
+        fields = ("banded_vjp_ms", "dense_vjp_ms", "leo_ms")
+        times = np.column_stack([data[key] for key in fields])
+    medians = np.array([np.median(times[counts == n], axis=0) for n in sizes])
+    return sizes, *medians.T

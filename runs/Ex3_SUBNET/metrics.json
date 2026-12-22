@@ -1,8 +1,11 @@
 {
-  "train_pem": 0.00031639227225589673,
-  "val_pem": 0.0032543004443303415,
-  "selected_step": 1064,
-  "metrics_source": "checkpoint",
-  "recorded_log_span_seconds": 164.96951913833618,
-  "paper_training_time_seconds": 180
+  "train_pem": 0.0005671815020498401,
+  "val_pem": 0.0011817518412418331,
+  "selected_phase": "raw",
+  "selected_step": 993,
+  "elapsed_seconds": 53.54019920807332,
+  "test_pem": 0.0020313099983105603,
+  "test_normalized_mse": 0.0030797050005663437,
+  "test_vx_rmse": 0.06303334188452196,
+  "test_yaw_rate_rmse": 0.009456098957291466
 }

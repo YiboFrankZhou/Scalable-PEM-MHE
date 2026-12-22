@@ -1,9 +1,10 @@
 {
-  "train_pem": 7.15146882157569e-07,
-  "val_pem": 7.93214724126301e-07,
-  "selected_step": 3055,
-  "metrics_source": "TensorBoard, train and validation at the same selected step",
-  "physical_parameter_error_percent": 7.498840953478718,
-  "recorded_log_span_seconds": 16844.99868297577,
-  "paper_training_time_seconds": 16860
+  "train_pem": 7.929959338071058e-07,
+  "val_pem": 1.0070107236970216e-06,
+  "selected_step": 2636,
+  "elapsed_seconds": 14341.823724708986,
+  "mhe_seconds": 13565.152532401262,
+  "logged_iterations": 2636,
+  "source_run": "PeMN_Tyre_Partial_Adam_TrainPEM_20261215-202546",
+  "physical_parameter_error_percent": 8.249637434893296
 }
